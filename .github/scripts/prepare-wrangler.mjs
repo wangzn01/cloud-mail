@@ -55,18 +55,24 @@ if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(admin)) {
 }
 
 config = config.replaceAll("${NAME}", "cloud-mail");
+if (!/^[ \t]*workers_dev[ \t]*=/m.test(config)) {
+  config = config.replace(/^(name[ \t]*=.*)$/m, "$1\nworkers_dev = true");
+}
+if (!/^[ \t]*preview_urls[ \t]*=/m.test(config)) {
+  config = config.replace(/^(name[ \t]*=.*)$/m, "$1\npreview_urls = true");
+}
 config = config.replaceAll("${D1_DATABASE_ID}", required("D1_DATABASE_ID"));
 config = config.replaceAll("${KV_NAMESPACE_ID}", required("KV_NAMESPACE_ID"));
 config = config.replace('"${DOMAIN}"', JSON.stringify(domains));
 config = config.replaceAll("${ADMIN}", admin);
 config = config.replaceAll("${AI_MODEL}", process.env.AI_MODEL?.trim() || "@cf/meta/llama-3.1-8b-instruct-fast");
-config = config.replace(/^\s*database_name\s*=.*$/m, 'database_name = "mail-base"');
+config = config.replace(/^[ \t]*database_name[ \t]*=.*$/m, 'database_name = "mail-base"');
 
 const projectLink = process.env.PROJECT_LINK?.trim();
 if (projectLink) {
-  config = config.replace(/^\s*project_link\s*=.*$/m, "project_link = " + JSON.stringify(projectLink));
+  config = config.replace(/^[ \t]*project_link[ \t]*=.*$/m, "project_link = " + JSON.stringify(projectLink));
 } else {
-  config = config.replace(/^\s*project_link\s*=.*\r?\n/gm, "");
+  config = config.replace(/^[ \t]*project_link[ \t]*=.*\r?\n/gm, "");
 }
 
 const bucket = process.env.R2_BUCKET_NAME?.trim();
@@ -78,12 +84,12 @@ if (bucket) {
 
 // Keep the deployed admin login secret. Wrangler preserves secrets on deploy;
 // keep_vars also preserves existing dashboard variables omitted from this file.
-config = config.replace(/^\s*(?:jwt_secret|password)\s*=.*\r?\n/gm, "");
+config = config.replace(/^[ \t]*(?:jwt_secret|password)[ \t]*=.*\r?\n/gm, "");
 config = config.replace(
-  /^\s*analysis_cache\s*=.*$/m,
+  /^[ \t]*analysis_cache[ \t]*=.*$/m,
   "analysis_cache = " + (process.env.ANALYSIS_CACHE?.trim().toLowerCase() === "true" ? "true" : "false"),
 );
-if (!/^\s*keep_vars\s*=/m.test(config)) {
+if (!/^[ \t]*keep_vars[ \t]*=/m.test(config)) {
   config = config.replace(/^(compatibility_date\s*=.*)$/m, "$1\nkeep_vars = true");
 }
 
