@@ -1,0 +1,100 @@
+name: Sync upstream and deploy Cloud Mail
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 2 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "mail-worker/**"
+      - "mail-vue/**"
+      - ".github/scripts/**"
+      - ".github/workflows/cloud-mail-sync-deploy.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cloud-mail-main
+  cancel-in-progress: false
+
+jobs:
+  sync-deploy:
+    if: ${{ vars.ENABLE_CLOUD_MAIL_AUTOMATION == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Check required settings
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+          KV_NAMESPACE_ID: ${{ vars.KV_NAMESPACE_ID }}
+          DOMAIN: ${{ vars.DOMAIN }}
+          ADMIN: ${{ vars.ADMIN }}
+          CUSTOM_DOMAINS: ${{ vars.CUSTOM_DOMAINS }}
+        run: |
+          for key in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID D1_DATABASE_ID KV_NAMESPACE_ID DOMAIN ADMIN CUSTOM_DOMAINS; do
+            if [ -z "${!key}" ]; then
+              echo "::error::Missing GitHub Actions secret or variable: $key"
+              exit 1
+            fi
+          done
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4.1.0
+        with:
+          version: 11
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: "./mail-worker/pnpm-lock.yaml"
+
+      - name: Sync latest upstream code
+        id: sync
+        run: bash .github/scripts/sync-upstream.sh
+
+      - name: Install dependencies
+        if: steps.sync.outputs.code_changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        run: |
+          pnpm --dir mail-worker install --frozen-lockfile
+          pnpm --dir mail-vue install --frozen-lockfile
+
+      - name: Prepare Worker configuration
+        if: steps.sync.outputs.code_changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        working-directory: mail-worker
+        env:
+          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+          KV_NAMESPACE_ID: ${{ vars.KV_NAMESPACE_ID }}
+          DOMAIN: ${{ vars.DOMAIN }}
+          ADMIN: ${{ vars.ADMIN }}
+          CUSTOM_DOMAINS: ${{ vars.CUSTOM_DOMAINS }}
+          AI_MODEL: ${{ vars.AI_MODEL }}
+          PROJECT_LINK: ${{ vars.PROJECT_LINK }}
+          ANALYSIS_CACHE: ${{ vars.ANALYSIS_CACHE }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+        run: node ../.github/scripts/prepare-wrangler.mjs
+
+      - name: Validate Worker build
+        if: steps.sync.outputs.code_changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        working-directory: mail-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm exec wrangler deploy --dry-run --config wrangler-deploy.toml
+
+      - name: Deploy Worker
+        if: steps.sync.outputs.code_changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        working-directory: mail-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm exec wrangler deploy --config wrangler-deploy.toml

@@ -23,6 +23,7 @@ dist
 
 mail-vue/node_modules
 mail-vue/dist
+mail-worker/wrangler-deploy.toml
 .wrangler
 .venv
 git-tools.js
