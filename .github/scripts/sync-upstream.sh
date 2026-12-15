@@ -14,6 +14,7 @@ git fetch --no-tags upstream main
 
 if git merge-base --is-ancestor upstream/main HEAD; then
   echo "code_changed=false" >> "$GITHUB_OUTPUT"
+  echo "merged=false" >> "$GITHUB_OUTPUT"
   echo "Upstream is already synchronized."
   exit 0
 fi
@@ -43,6 +44,6 @@ fi
 # would otherwise deploy with settings that do not preserve this installation.
 git rm -f --ignore-unmatch .github/workflows/deploy-cloudflare.yml
 git commit --no-edit
-git push origin HEAD:main
 
 echo "code_changed=$code_changed" >> "$GITHUB_OUTPUT"
+echo "merged=true" >> "$GITHUB_OUTPUT"

@@ -28,6 +28,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: main
+          fetch-depth: 0
 
       - name: Check required settings
         env:
@@ -46,21 +47,23 @@ jobs:
             fi
           done
 
+      - name: Sync latest upstream code
+        id: sync
+        run: bash .github/scripts/sync-upstream.sh
+
       - name: Set up pnpm
+        if: steps.sync.outputs.code_changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         uses: pnpm/action-setup@v4.1.0
         with:
           version: 11
 
       - name: Set up Node.js
+        if: steps.sync.outputs.code_changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: "pnpm"
           cache-dependency-path: "./mail-worker/pnpm-lock.yaml"
-
-      - name: Sync latest upstream code
-        id: sync
-        run: bash .github/scripts/sync-upstream.sh
 
       - name: Install dependencies
         if: steps.sync.outputs.code_changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
@@ -98,3 +101,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: pnpm exec wrangler deploy --config wrangler-deploy.toml
+
+      - name: Save successfully processed upstream merge
+        if: steps.sync.outputs.merged == 'true'
+        run: git push origin HEAD:main
