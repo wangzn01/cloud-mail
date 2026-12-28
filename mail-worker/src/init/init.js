@@ -1,5 +1,3 @@
-import userService from '../service/user-service';
-
 const dbInit = {
 	async init(c) {
 		await this.intDB(c);
@@ -17,16 +15,23 @@ const dbInit = {
 		await this.v3_5DB(c);
 		await this.v3_6DB(c);
 		await this.v3_7DB(c);
-		await userService.initAdmin(c);
 	},
 
 	// 3.7 记录邮件移入回收站的时间，并初始化文件夹、回收站清理和文件夹权限。
 	async v3_7DB(c) {
+
 		const db = c.env.db;
 		try {
 			await db.batch([
 				db.prepare('ALTER TABLE email ADD COLUMN trash_time TEXT'),
-				db.prepare('ALTER TABLE email ADD COLUMN folder_id INTEGER NOT NULL DEFAULT 0'),
+				db.prepare('ALTER TABLE email ADD COLUMN folder_id INTEGER NOT NULL DEFAULT 0')
+			]);
+		} catch (error) {
+			if (!/duplicate column name/i.test(error.message)) console.warn(error.message);
+		}
+
+		try {
+			await db.batch([
 				db.prepare('ALTER TABLE setting ADD COLUMN trash_clean_days INTEGER NOT NULL DEFAULT 30'),
 				db.prepare('ALTER TABLE role ADD COLUMN folder_count INTEGER NOT NULL DEFAULT 5'),
 				db.prepare(`CREATE TABLE IF NOT EXISTS folder (
@@ -65,6 +70,27 @@ const dbInit = {
 		} catch (error) {
 			console.warn(`3.7 migration skipped: ${error.message}`);
 		}
+
+		try {
+			await db.prepare('ALTER TABLE email ADD COLUMN summary TEXT DEFAULT NULL').run();
+		} catch (error) {
+			if (!/duplicate column name/i.test(error.message)) console.warn(error.message);
+		}
+
+		try {
+			await db.batch([
+				db.prepare('DROP INDEX IF EXISTS idx_email_name_nocase'),
+				db.prepare('DROP INDEX IF EXISTS idx_email_subject_nocase'),
+				db.prepare(`CREATE TABLE IF NOT EXISTS cache (
+					key TEXT PRIMARY KEY NOT NULL,
+					value TEXT NOT NULL,
+					expire_time INTEGER
+				)`),
+				db.prepare('CREATE INDEX IF NOT EXISTS idx_cache_expire_time ON cache(expire_time)')
+			]);
+		} catch (error) {
+			console.warn(`3.7 index and cache migration skipped: ${error.message}`);
+		}
 	},
 
 	async v3_6DB(c) {
@@ -94,9 +120,9 @@ const dbInit = {
 
 	async v3_4DB(c) {
 		try {
-			await c.env.db.prepare(`ALTER TABLE email ADD COLUMN sender_email TEXT NOT NULL DEFAULT '';`).run();
-		} catch (e) {
-			console.warn(`sql skip:${e.message}`);
+			await c.env.db.prepare("ALTER TABLE email ADD COLUMN sender_email TEXT NOT NULL DEFAULT ''").run();
+		} catch (error) {
+			if (!/duplicate column name/i.test(error.message)) console.warn(error.message);
 		}
 	},
 
@@ -146,14 +172,11 @@ const dbInit = {
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_list_account ON email(user_id, account_id, type, is_del, email_id)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_star_user_email ON star(user_id, email_id)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_star_email_user ON star(email_id, user_id)`),
-				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_name_nocase ON email(name COLLATE NOCASE)`),
-				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_subject_nocase ON email(subject COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_to_email_nocase ON email(to_email COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_send_email_nocase ON email(send_email COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_noone_id ON email(email_id) WHERE status = 7`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_type_id ON email(type, email_id)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_account_user_del_sort ON account(user_id, is_del, sort, account_id)`),
-				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_saving_account ON email(account_id) WHERE status = 6`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_type_name ON email(type, name)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_type_create_time ON email(type, create_time)`),
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_user_create_time ON user(create_time)`),
@@ -179,8 +202,12 @@ const dbInit = {
 
 	async v3_0DB(c) {
 		try {
+			await c.env.db.prepare("ALTER TABLE email ADD COLUMN code TEXT NOT NULL DEFAULT ''").run();
+		} catch (error) {
+			if (!/duplicate column name/i.test(error.message)) console.warn(error.message);
+		}
+		try {
 			await c.env.db.batch([
-				await c.env.db.prepare(`ALTER TABLE email ADD COLUMN code TEXT NOT NULL DEFAULT '';`),
 				await c.env.db.prepare(`ALTER TABLE setting ADD COLUMN ai_code INTEGER NOT NULL DEFAULT 1;`),
 				await c.env.db.prepare(`ALTER TABLE setting ADD COLUMN ai_code_filter TEXT NOT NULL DEFAULT '';`)
 			]);
@@ -326,6 +353,12 @@ const dbInit = {
 						relation TEXT NOT NULL DEFAULT '',
 						to_email TEXT NOT NULL DEFAULT '',
 						to_name TEXT NOT NULL DEFAULT '',
+						unread INTEGER NOT NULL DEFAULT 0,
+						code TEXT NOT NULL DEFAULT '',
+						sender_email TEXT NOT NULL DEFAULT '',
+						trash_time TEXT,
+						folder_id INTEGER NOT NULL DEFAULT 0,
+						summary TEXT DEFAULT NULL,
 						content TEXT,
 						text TEXT
 					)
@@ -492,6 +525,7 @@ const dbInit = {
 				c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_user_id_account_id ON email(user_id, account_id)`),
 				c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_account_email_nocase ON account (email COLLATE NOCASE)`),
 				c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email_unique_nocase ON user(email COLLATE NOCASE)`),
+				c.env.db.prepare('DROP INDEX IF EXISTS idx_user_email_nocase'),
 				c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_setting_code ON reg_key(code COLLATE NOCASE)`),
 				c.env.db.prepare(`
 					INSERT INTO setting (

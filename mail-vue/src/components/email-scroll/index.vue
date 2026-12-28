@@ -29,6 +29,9 @@
       </div>
 
       <div class="header-right">
+        <span v-if="type === 'trash' && !loading && settingStore.settings.trashCleanDays > 0" class="trash-cleanup-hint" :class="{ 'has-selection': checkedEmailCount }">
+          {{ t('trashCleanupHint', { days: settingStore.settings.trashCleanDays }, settingStore.settings.trashCleanDays) }}
+        </span>
         <span class="email-count" v-if="total">{{ $t('emailCount', {total: total}) }}</span>
         <ActionTip v-if="showAccountIcon" :label="t('mailboxList')">
           <Icon class="more-icon icon" width="16" height="16" icon="akar-icons:dot-grid-fill" @click="changeAccountShow"/>
@@ -49,6 +52,9 @@
           <template #default="{ data: item, index }" >
             <div :class="['email-row', props.type, { 'right-checked': item.rightChecked }]"
                  :data-checked="item.checked"
+                 @pointerenter="schedulePrefetch($event, item.emailId)"
+                 @pointerleave="cancelPrefetch"
+                 @pointerdown="cancelPrefetch"
                  @click="jumpDetails(item)"
                  v-if="!item.expand"
                  :key="props.type === 'draft' ? item.draftId : item.emailId"
@@ -267,9 +273,11 @@
 <script setup>
 import ActionTip from '@/components/email-scroll/action-tip.vue'
 import {Icon} from "@iconify/vue";
+import {useMailDetail} from '@/composables/useMailDetail.js'
 import {useMailActions} from '@/composables/useMailActions.js'
 import skeletonBlock from "@/components/email-scroll/skeleton/index.vue"
-import {computed, onActivated, reactive, ref, watch, nextTick, onMounted, onUnmounted } from "vue";
+import {computed, onActivated, onDeactivated, reactive, ref, watch, nextTick, onMounted, onUnmounted } from "vue";
+import {useAccountStore} from '@/store/account.js'
 import FolderMenu from './folder-menu.vue'
 import {useEmailStore} from "@/store/email.js";
 import {useUiStore} from "@/store/ui.js";
@@ -343,6 +351,7 @@ const {t} = useI18n()
 const settingStore = useSettingStore()
 const uiStore = useUiStore();
 const emailStore = useEmailStore();
+const readDetail = useMailDetail()
 const canReply = computed(() => ['email', 'folder', 'star'].includes(props.type))
 const canForward = computed(() => canReply.value || props.type === 'send')
 const canDelete = computed(() => hasPerm(props.type === 'all-email' ? 'all-email:delete' : 'email:delete'))
@@ -559,16 +568,14 @@ useEventListener(window, 'wheel', () => {
   }
 })
 
-function openReply(email) {
-  const fullEmail = emailStore.detailMap[email.emailId]
-  if (!fullEmail) return
-  uiStore.writerRef.openReply(fullEmail)
+async function openReply(email) {
+  const detail = await readDetail(email.emailId)
+  if (detail) uiStore.writerRef.openReply(detail)
 }
 
-function openForward(email) {
-  const fullEmail = emailStore.detailMap[email.emailId]
-  if (!fullEmail) return
-  uiStore.writerRef.openForward(fullEmail)
+async function openForward(email) {
+  const detail = await readDetail(email.emailId)
+  if (detail) uiStore.writerRef.openForward(detail)
 }
 
 function visibleChange(e) {
@@ -829,7 +836,28 @@ function toggleRowChecked(email) {
   email.checked = !email.checked
 }
 
+let hoverTimer
+function cancelPrefetch() {
+  clearTimeout(hoverTimer)
+}
+
+function schedulePrefetch(event, id) {
+  cancelPrefetch()
+  if (event.pointerType !== 'mouse' || !id || props.type === 'draft') return
+  const row = event.currentTarget
+  const admin = props.type === 'all-email'
+  hoverTimer = setTimeout(() => {
+    if (!row.isConnected || !row.matches(':hover') || checkedEmailCount.value || dropdownShow.value) return
+    if (!emailStore.cachedDetail(id, admin)) emailStore.loadDetail(id, admin, true).catch(() => {})
+  }, 120)
+}
+
+watch(() => useAccountStore().currentAccountId, cancelPrefetch, {flush: 'sync'})
+onDeactivated(cancelPrefetch)
+onUnmounted(cancelPrefetch)
+
 function jumpDetails(email) {
+  cancelPrefetch()
 
   if (dropdownShow.value) {
     dropdownRef.value.handleClose();
@@ -900,7 +928,10 @@ function getEmailList(refresh = false) {
       emailList.length = 0
     }
 
-    latestEmail.value = data.latestEmail
+    if (!emailId) {
+      latestEmail.value = data.latestEmail
+      total.value = data.total
+    }
 
     handleList(list);
     emailList.push(...list);
@@ -909,7 +940,6 @@ function getEmailList(refresh = false) {
     noLoading.value = props.type === 'draft' || data.list.length < queryParam.size;
     followLoading.value = !noLoading.value;
 
-    total.value = data.total;
     return true;
   }).finally(() => {
     loading.value = false
@@ -934,7 +964,6 @@ function handleList(list) {
       8: { icon: 'bi:send-x-fill',         color: '#F56C6C', content: t('bounced') },
       4: { icon: 'bi:send-exclamation-fill', color: '#FBBD08', content: t('complained') },
       5: { icon: 'bi:send-arrow-up-fill',  color: '#FBBD08', content: t('delayed') },
-      6: { icon: 'mdi:email-lock', color: '#909399', content: t('saving') },
       7: { icon: 'ic:round-mark-email-read', color: '#FBBD08', content: t('noRecipient') },
     };
 
@@ -963,7 +992,7 @@ function applyHighlight(email) {
     email.nameHtml = renderHighlight(email.name, 'sender')
   }
   email.subjectHtml = renderHighlight(email.subject, 'subject')
-  email.listHtml = renderHighlight(email.listText || email.text, 'content')
+  email.listHtml = renderHighlight(draft ? email.text : email.summary, 'content')
   email.userEmailHtml = renderHighlight(email.userEmail, 'user')
   email.accountEmailHtml = renderHighlight(email.type === 0 ? email.toEmail : email.sendEmail, 'account')
 }
@@ -1440,6 +1469,24 @@ function renderHighlight(value, field) {
     align-items: start;
     height: 100%;
     color: var(--el-text-color-primary);;
+
+    .trash-cleanup-hint {
+      margin-top: 6px;
+
+      @media (width < 390px) {
+        &.has-selection {
+          display: none;
+        }
+      }
+
+      &:has(+ .email-count) {
+        margin-right: 15px;
+
+        @media (min-width: 1367px) {
+          margin-right: 20px;
+        }
+      }
+    }
 
     .email-count {
       white-space: nowrap;
