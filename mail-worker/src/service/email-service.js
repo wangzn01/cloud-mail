@@ -580,12 +580,13 @@ const emailService = {
 		}
 
 		// sendParams 用于渠道请求，saveParams 保留保存记录所需的账号、权限和附件数据。
+		const recipientNames = await this.latestSenderNames(c, [...receiveEmail, ...ccEmail, ...bccEmail]);
 		const context = {
 			separate, allInternal, useCloudflareEmail, resendToken, sendParams,
 			saveParams: {
 				accountId, userId, name, subject, text, html,
 				sendEmail: accountRow.email,
-				ccEmail, bccEmail,
+				ccEmail, bccEmail, recipientNames,
 				messageId: emailRow.messageId,
 				sendType, useCloudflareEmail, roleRow, r2Domain,
 				imageDataList, attachments
@@ -705,8 +706,28 @@ const emailService = {
 		yield { emails };
 	},
 
+	// Resolve all addresses once, including when sending separate messages.
+	async latestSenderNames(c, addresses) {
+		const db = orm(c);
+		const address = sql`r.value`;
+		const latest = db.select({ name: email.name })
+			.from(email)
+			.where(and(
+				eq(sql`${email.sendEmail} COLLATE NOCASE`, address),
+				eq(email.type, emailConst.type.RECEIVE),
+				eq(email.isDel, isDel.NORMAL)
+			))
+			.orderBy(desc(email.emailId))
+			.limit(1);
+
+		const rows = await db.select({ address, name: sql`${latest}` })
+			.from(sql`json_each(${JSON.stringify(addresses)}) AS r`).all();
+		return new Map(rows.map(({ address, name }) => [address, name?.trim() || emailUtils.getName(address)]));
+	},
+
 	// 三个渠道共用的发件记录保存：恢复正文图片 URL、保存附件并更新发送计数。
 	async saveSentEmail(c, params) {
+		const toRecipient = address => ({ address, name: params.recipientNames.get(address) });
 		const {
 			accountId, userId, name, subject, text, html, sendEmail, receiveEmail,
 			ccEmail = [], bccEmail = [],
@@ -725,9 +746,9 @@ const emailService = {
 			type: emailConst.type.SEND,
 			unread: emailConst.unread.READ,
 			resendEmailId: providerId,
-			recipient: JSON.stringify(receiveEmail.map(address => ({ address, name: '' }))),
-			cc: JSON.stringify(ccEmail.map(address => ({ address, name: '' }))),
-			bcc: JSON.stringify(bccEmail.map(address => ({ address, name: '' })))
+			recipient: JSON.stringify(receiveEmail.map(toRecipient)),
+			cc: JSON.stringify(ccEmail.map(toRecipient)),
+			bcc: JSON.stringify(bccEmail.map(toRecipient))
 		};
 		if (sendType === 'reply') {
 			emailData.inReplyTo = messageId;
@@ -1269,8 +1290,8 @@ const emailService = {
 	},
 
 	// 用户管理页的正常邮件数包含回收站邮件，与分析页的统计口径一致。
-	async selectUserEmailCountList(c, userIds, type, del = isDel.NORMAL) {
-		const result = await orm(c)
+	userEmailCountQuery(db, userIds, type, del = isDel.NORMAL) {
+		return db
 			.select({
 				userId: email.userId,
 				count: count(email.emailId)
@@ -1282,7 +1303,6 @@ const emailService = {
 				del === isDel.NORMAL ? inArray(email.isDel, [isDel.NORMAL, emailConst.TRASH]) : eq(email.isDel, del)
 			))
 			.groupBy(email.userId);
-		return result;
 	},
 
 	async allList(c, params) {
